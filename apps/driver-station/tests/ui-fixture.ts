@@ -6,7 +6,7 @@ export const test = base.extend<{ authenticatedPage: void }>({
   authenticatedPage: [
     async ({ page }, use) => {
       await page.route("https://login.microsoftonline.com/**", (route) => route.abort());
-      await page.route("https://api.github.com/**", (route) => route.fulfill({ json: [] }));
+      await page.route("**/api/containers", (route) => route.fulfill({ json: { packages: [] } }));
       await page.route("http://127.0.0.1:8080/instances", (route) => route.fulfill({ json: { instances: [] } }));
       await page.route("http://127.0.0.1:8080/images", (route) => route.fulfill({ json: { images: [] } }));
       await page.addInitScript(() => {

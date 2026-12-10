@@ -58,29 +58,33 @@ test("closing an in-flight Dev Mode check prevents a late connection", async ({ 
   expect(await page.evaluate(() => localStorage.getItem("driver-station-connection"))).toBeNull();
 });
 
-test("version menus include paginated GitHub releases", async ({ page }) => {
-  const url = "https://api.github.com/repos/KoalbyMQP/Core/releases?per_page=100&page=2";
-  await page.route("https://api.github.com/repos/KoalbyMQP/Core/releases?*", (route) => {
-    const older = route.request().url().includes("page=2");
-    const version = older ? "v1.0.0" : "v2.0.0";
-    return route.fulfill({
-      headers: older ? {} : { Link: `<${url}>; rel="next"`, "Access-Control-Expose-Headers": "Link" },
-      json: [
-        {
-          id: older ? 2 : 1,
-          name: `Face ${version}`,
-          tag_name: version,
-          html_url: `https://github.com/KoalbyMQP/Core/releases/tag/${version}`,
-          published_at: "2026-09-30T00:00:00Z",
-          created_at: "2026-09-30T00:00:00Z",
-          draft: false,
-          prerelease: false,
-        },
-      ],
-    });
-  });
+test("online apps count every tag of a package and say why the list could not be loaded", async ({ page }) => {
+  let failing = false;
+  await page.route("**/api/containers", (route) =>
+    failing
+      ? route.fulfill({ status: 502, json: { error: "GitHub: Bad credentials" } })
+      : route.fulfill({
+          json: {
+            packages: [
+              {
+                name: "face",
+                image: "ghcr.io/koalbymqp/face",
+                repository: "Apps",
+                versions: [
+                  { digest: "sha256:2", tags: ["v2.0.0", "latest"] },
+                  { digest: "sha256:1", tags: ["v1.0.0"] },
+                ],
+              },
+            ],
+          },
+        })
+  );
   await page.goto("/appstore");
   const online = page.getByRole("region", { name: "Online apps", exact: true });
-  await expect(online.getByText("2 versions")).toBeVisible();
-  await expect(online.getByRole("button", { name: "Run Face" })).toBeDisabled();
+  await expect(online.getByText("3 versions")).toBeVisible();
+  await expect(online.getByText("Apps", { exact: true })).toBeVisible();
+  await expect(online.getByRole("button", { name: "Run face" })).toBeDisabled();
+  failing = true;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(online.getByRole("alert")).toHaveText("Online apps could not be loaded. GitHub: Bad credentials");
 });

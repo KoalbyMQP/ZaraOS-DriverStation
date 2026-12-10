@@ -145,33 +145,30 @@ test("terminal exchanges protocol messages and resizes without reconnecting", as
   expect(tickets).toBe(initialTickets);
 });
 
-const release = (id: number, name: string, tag: string) => ({
-  id,
-  name: `${name} ${tag}`,
-  tag_name: tag,
-  html_url: `https://github.com/KoalbyMQP/Core/releases/tag/${name}-${tag}`,
-  created_at: "2026-09-20T00:00:00Z",
-  published_at: id === 1 ? "2026-09-22T00:00:00Z" : "2026-09-20T00:00:00Z",
-  draft: false,
-  prerelease: tag.includes("alpha"),
-  body: null,
+/** A package as /api/containers returns it: each entry of `versions` is one image's tags, newest first. */
+const containerPackage = (name: string, ...versions: string[][]) => ({
+  name,
+  image: `ghcr.io/koalbymqp/${name}`,
+  repository: "Apps",
+  versions: versions.map((tags, index) => ({ digest: `sha256:${name}-${versions.length - index}`, tags })),
 });
 
 test("App Store lists versions and installed images; launched apps update the sidebar", async ({ page }, testInfo) => {
-  await page.route("https://api.github.com/repos/KoalbyMQP/Core/releases?*", (route) =>
+  await page.route("**/api/containers", (route) =>
     route.fulfill({
-      json: [
-        release(1, "Face", "v2.0.0-alpha"),
-        release(2, "Face", "v1.0.0"),
-        release(3, "Navigation", "navigation/v1.0.0"),
-      ],
+      json: {
+        packages: [
+          containerPackage("face", ["v2.0.0-alpha"], ["v1.0.0"]),
+          containerPackage("zaraos/navigation", ["v1.0.0"]),
+        ],
+      },
     })
   );
   await page.route("http://127.0.0.1:8080/images", (route) =>
     route.fulfill({
       json: {
         images: [
-          { repository: "docker.io/koalbymqp/face", tags: ["v1.0.0", "v2.0.0-alpha"], id: "image-1" },
+          { repository: "ghcr.io/koalbymqp/face", tags: ["v1.0.0", "v2.0.0-alpha"], id: "image-1" },
           { repository: "local/motor-tester", tags: ["latest"], id: "image-2" },
         ],
       },
@@ -205,7 +202,7 @@ test("App Store lists versions and installed images; launched apps update the si
   const left = await online.boundingBox();
   const right = await installed.boundingBox();
   expect(right!.x).toBeGreaterThan(left!.x + left!.width);
-  await online.getByRole("button", { name: "Run Face", exact: true }).click();
+  await online.getByRole("button", { name: "Run face", exact: true }).click();
   // Two versions, then the app's launch options.
   await expect(page.getByRole("menuitem")).toHaveCount(3);
   await expect(page.getByRole("menu")).toHaveCSS("opacity", "1");
@@ -219,13 +216,14 @@ test("App Store lists versions and installed images; launched apps update the si
   await page.getByRole("menuitem", { name: "latest", exact: true }).click();
   await expect.poll(() => launches.length).toBe(2);
   expect(launches[1]).toEqual({ app: "motor-tester", version: "latest", image: "local/motor-tester:latest" });
-  await online.getByRole("button", { name: "Run Navigation", exact: true }).click();
-  await page.getByRole("menuitem", { name: "navigation/v1.0.0", exact: true }).click();
+  // The app is named after the last segment of the package name.
+  await online.getByRole("button", { name: "Run zaraos/navigation", exact: true }).click();
+  await page.getByRole("menuitem", { name: "v1.0.0", exact: true }).click();
   await expect.poll(() => launches.length).toBe(3);
   expect(launches[2]).toEqual({
     app: "navigation",
-    version: "navigation/v1.0.0",
-    image: "ghcr.io/koalbymqp/navigation:navigation-v1.0.0",
+    version: "v1.0.0",
+    image: "ghcr.io/koalbymqp/zaraos/navigation:v1.0.0",
   });
   await page.getByRole("link", { name: "Home", exact: true }).click();
   await expect(page).toHaveURL("/");
@@ -406,8 +404,8 @@ test("sidebar app links select the right log stream and severity filters work", 
 test("launch options are saved per app and sent on launch; an older running version can be updated", async ({
   page,
 }, testInfo) => {
-  await page.route("https://api.github.com/repos/KoalbyMQP/Core/releases?*", (route) =>
-    route.fulfill({ json: [release(1, "Face", "v2.0.0-alpha"), release(2, "Face", "v1.0.0")] })
+  await page.route("**/api/containers", (route) =>
+    route.fulfill({ json: { packages: [containerPackage("face", ["v2.0.0-alpha", "latest"], ["v1.0.0"])] } })
   );
   const launches: unknown[] = [];
   const updates: unknown[] = [];
@@ -435,9 +433,9 @@ test("launch options are saved per app and sent on launch; an older running vers
   await page.goto("/appstore");
   await connectDev(page);
   const row = page.getByRole("region", { name: "Online apps", exact: true }).getByRole("listitem");
-  await row.getByRole("button", { name: "Run Face", exact: true }).click();
+  await row.getByRole("button", { name: "Run face", exact: true }).click();
   await page.getByRole("menuitem", { name: "Launch options…", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Launch options for Face" });
+  const dialog = page.getByRole("dialog", { name: "Launch options for face" });
   await dialog.getByRole("textbox", { name: "Environment variables" }).fill("LOG_LEVEL=debug\nnot a variable");
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog.getByText("Write each one as NAME=value.")).toBeVisible();
@@ -451,7 +449,7 @@ test("launch options are saved per app and sent on launch; an older running vers
   await expect(row.getByText("Custom options", { exact: true })).toBeVisible();
   expect(launches).toHaveLength(0);
 
-  await row.getByRole("button", { name: "Run Face", exact: true }).click();
+  await row.getByRole("button", { name: "Run face", exact: true }).click();
   await page.getByRole("menuitem", { name: "v1.0.0", exact: true }).click();
   await expect.poll(() => launches.length).toBe(1);
   expect(launches[0]).toEqual({
@@ -465,17 +463,17 @@ test("launch options are saved per app and sent on launch; an older running vers
   });
 
   // The saved options reopen for editing, and clearing them removes the badge.
-  await row.getByRole("button", { name: "Run Face", exact: true }).click();
+  await row.getByRole("button", { name: "Run face", exact: true }).click();
   await page.getByRole("menuitem", { name: "Launch options…", exact: true }).click();
   await expect(dialog.getByRole("textbox", { name: "Devices" })).toHaveValue("/dev/ttyUSB0\n/dev/video0");
   await expect(dialog.getByRole("switch", { name: "Privileged" })).toBeChecked();
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
-  // v1.0.0 is running and v2.0.0-alpha is newer: Cortex replaces it and keeps its options.
-  await row.getByRole("button", { name: "Update Face to v2.0.0-alpha", exact: true }).click();
+  // v1.0.0 is running and v2.0.0-alpha is a newer image: Cortex replaces it and keeps its options.
+  await row.getByRole("button", { name: "Update face to v2.0.0-alpha", exact: true }).click();
   await expect.poll(() => updates.length).toBe(1);
   expect(updates[0]).toEqual({ version: "v2.0.0-alpha", image: "ghcr.io/koalbymqp/face:v2.0.0-alpha" });
-  await expect(row.getByRole("button", { name: /^Update Face/ })).toHaveCount(0);
+  await expect(row.getByRole("button", { name: /^Update face/ })).toHaveCount(0);
   await page.screenshot({ animations: "disabled", path: testInfo.outputPath("app-store-options.png") });
 });
 

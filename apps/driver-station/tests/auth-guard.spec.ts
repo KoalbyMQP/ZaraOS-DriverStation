@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
       ? route.fulfill({ contentType: "text/html", body: "<h1>Microsoft sign-in</h1>" })
       : route.abort()
   );
-  await page.route("https://api.github.com/**", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/containers", (route) => route.fulfill({ json: { packages: [] } }));
 });
 
 test.describe("before hydration", () => {
@@ -34,7 +34,7 @@ test("signed-out users redirect before page or connection effects run", async ({
   });
   page.on("request", (request) => {
     const url = request.url();
-    if (url.includes("api.github.com") || url.includes("127.0.0.1:8080")) {
+    if (url.includes("/api/containers") || url.includes("127.0.0.1:8080")) {
       appRequests.push(url);
     }
   });

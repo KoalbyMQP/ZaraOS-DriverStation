@@ -6,6 +6,7 @@ export default defineConfig(authConfig, {
     "auth-guard.spec.ts",
     "shell.spec.ts",
     "console.spec.ts",
+    "containers.spec.ts",
     "design.spec.ts",
     "motor-control.spec.ts",
     "robot-api.spec.ts",

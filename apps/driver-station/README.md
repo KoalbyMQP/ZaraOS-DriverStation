@@ -29,13 +29,19 @@ The **Container image** input in Online apps runs an image directly, for example
 after trimming surrounding whitespace. The app name comes from the final repository
 path segment; the version is its digest, tag, or `latest` when neither is supplied.
 
-Online apps use `ghcr.io/<github-owner>/<app-slug>:<release-tag>`. The owner comes
-from the release's repository and is lowercased; the app slug is the same one sent
-to Cortex. Image tags replace invalid character sequences with `-`, matching
-`docker/metadata-action` (for example, `startup/v1` becomes `startup-v1`). The
-original release tag remains the app's `version`.
+Online apps are the public container packages the KoalbyMQP organization publishes
+to GitHub Packages, one row per package and one version per tag, newest image first.
+The image is `ghcr.io/koalbymqp/<package>:<tag>`; the app name is the final segment
+of the package name and the tag is the app's `version`. **Update** is offered when
+a running app's version is not one of the newest image's tags.
 
-Running Face v1.0.0 from `KoalbyMQP/Core`, for example, sends `POST /instances`:
+GitHub's Packages API does not answer anonymous requests, so the list is loaded by
+the server route `/api/containers`. Set `GITHUB_TOKEN` in the server's environment
+(for example, `.env.local`) to a classic personal access token with the
+`read:packages` scope; without it, Online apps shows an error and the rest of the
+page keeps working.
+
+Running the `v1.0.0` tag of the `face` package, for example, sends `POST /instances`:
 
 ```json
 {
@@ -45,9 +51,8 @@ Running Face v1.0.0 from `KoalbyMQP/Core`, for example, sends `POST /instances`:
 }
 ```
 
-Cortex uses this explicit image reference directly. The app publisher must push
-the corresponding image to GHCR. Installed apps use the exact repository and tag
-returned by Cortex's `/images` endpoint.
+Cortex uses this explicit image reference directly. Installed apps use the exact
+repository and tag returned by Cortex's `/images` endpoint.
 
 ## App UI host — stage 1
 

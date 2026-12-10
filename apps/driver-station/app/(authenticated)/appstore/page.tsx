@@ -14,7 +14,6 @@ import { Spinner } from "@repo/ui/components/spinner";
 import {
   ArrowClockwiseIcon,
   CaretRightIcon,
-  FunnelIcon,
   MagnifyingGlassIcon,
   PackageIcon,
   SlidersHorizontalIcon,
@@ -23,23 +22,9 @@ import {
 import { LaunchOptionsDialog } from "@/components/LaunchOptionsDialog";
 import { useConnection } from "@/contexts/ConnectionContext";
 import { appSlug, isLive, useProject, type AppLaunch } from "@/contexts/ProjectContext";
+import type { ContainerPackage } from "@/lib/containers";
 import { hasLaunchOptions, useLaunchOptions } from "@/lib/launch-options";
-import {
-  getCombinedReleases,
-  getComponentsReleases,
-  getReleaseChannel,
-  groupReleasesByTitle,
-  type ReleaseSource,
-  type ReleaseWithSource,
-} from "@/lib/api";
 
-const sources: Record<ReleaseSource, string> = {
-  core: "Core",
-  apps: "Apps",
-  drivers: "Drivers",
-  control: "Control",
-  sensing: "Sensing",
-};
 const errorIcon = <WarningCircleIcon weight="fill" />;
 const imageName = (repository: string) => repository.split("/").at(-1) || repository;
 const runnableTags = (tags: string[]) =>
@@ -50,13 +35,13 @@ const runnableTags = (tags: string[]) =>
 type CatalogApp = {
   id: string;
   name: string;
-  source: string;
+  /** The repository that publishes the app, or "Local" for an image that is only on the robot. */
+  source?: string | null;
   versions: AppLaunch[];
   installed?: boolean;
   installationKnown?: boolean;
-  channel?: string | null;
-  /** Versions are releases, newest first, so a running older version can be offered an update. */
-  released?: boolean;
+  /** Every name for the newest published image; a running version outside them can be offered an update. */
+  current?: string[];
 };
 
 /** Split an image reference into the app it runs and its version, or null if it is not one. */
@@ -165,22 +150,19 @@ function AppRow({ app }: { app: CatalogApp }) {
   const pending = app.versions.some((v) => pendingRuns.includes(v.url));
   const customized = hasLaunchOptions(useLaunchOptions(latest?.app ?? ""));
   const running = latest && instances.find((instance) => instance.app === latest.app && isLive(instance));
-  const outdated = app.released && running && running.version !== latest.version ? running : null;
+  const outdated = app.current && running && !app.current.includes(running.version) ? running : null;
   const updating = !!outdated && busy[outdated.id] === "updating";
-  const channel =
-    app.channel ?? (latest ? getReleaseChannel({ name: app.name, tag_name: latest.version, prerelease: false }) : null);
   return (
     <li className="flex items-center gap-3 py-2.5">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <span className="max-w-full truncate font-medium" title={app.name}>
           {app.name}
         </span>
-        <Badge variant="secondary">{app.source}</Badge>
+        {app.source && <Badge variant="secondary">{app.source}</Badge>}
         {latest && (
           <Badge variant="outline" className="max-w-56 shrink">
             <span className="truncate" title={latest.version}>
               {latest.version}
-              {channel && !latest.version.toLowerCase().includes(channel) ? ` (${channel})` : ""}
             </span>
           </Badge>
         )}
@@ -308,25 +290,34 @@ export default function AppsPage() {
     imagesError: installedError,
     refresh: refreshRobot,
   } = useProject();
-  const [releases, setReleases] = useState<ReleaseWithSource[]>([]);
+  const [packages, setPackages] = useState<ContainerPackage[]>([]);
   const [loadingOnline, setLoadingOnline] = useState(true);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [enabledSources, setEnabledSources] = useState<string[]>(Object.values(sources));
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.allSettled([getCombinedReleases(), getComponentsReleases()]).then((results) => {
-      if (cancelled) return;
-      setReleases(results.flatMap((r) => (r.status === "fulfilled" ? r.value.filter((v) => !v.draft) : [])));
-      setOnlineError(
-        results.some((r) => r.status === "rejected")
-          ? "Some online apps could not be loaded. Refresh to try again."
-          : null
+    fetch("/api/containers")
+      .then(async (res) => {
+        const data: { packages?: ContainerPackage[]; error?: string } = await res.json().catch(() => ({}));
+        if (!res.ok || !data.packages) throw new Error(data.error || res.statusText);
+        return data.packages;
+      })
+      .then(
+        (loaded) => {
+          if (cancelled) return;
+          setPackages(loaded);
+          setOnlineError(null);
+          setLoadingOnline(false);
+        },
+        (err: unknown) => {
+          if (cancelled) return;
+          const reason = err instanceof Error && err.message ? ` ${err.message}` : "";
+          setOnlineError(`Online apps could not be loaded.${reason}`);
+          setLoadingOnline(false);
+        }
       );
-      setLoadingOnline(false);
-    });
     return () => {
       cancelled = true;
     };
@@ -334,42 +325,30 @@ export default function AppsPage() {
 
   const online = useMemo<CatalogApp[]>(
     () =>
-      Object.entries(sources)
-        .flatMap(([source, label]) =>
-          groupReleasesByTitle(releases.filter((r) => r.source === source)).map((group) => {
-            const versions = [...group.versions].sort(
-              (a, b) => Date.parse(b.published_at) - Date.parse(a.published_at)
-            );
-            return {
-              id: `${source}:${group.groupName}`,
-              name: group.groupName,
-              source: label,
-              released: true,
-              channel: getReleaseChannel(versions[0]),
-              installed: images.some(
-                (image) =>
-                  appSlug(imageName(image.repository)) === appSlug(group.groupName) &&
-                  runnableTags(image.tags).length > 0
-              ),
-              installationKnown: !!connection && !loadingInstalled && !installedError,
-              versions: versions.map((version) => {
-                const app = appSlug(group.groupName);
-                const owner = version.repo.toLowerCase().split("/")[0];
-                // Match docker/metadata-action's tag sanitization (e.g. startup/v1 -> startup-v1).
-                const imageTag = version.tag_name.replace(/[^a-zA-Z0-9_.-]+/g, "-");
-                return {
-                  url: version.html_url,
-                  name: group.groupName,
-                  app,
-                  version: version.tag_name,
-                  image: `ghcr.io/${owner}/${app}:${imageTag}`,
-                };
-              }),
-            };
-          })
-        )
+      packages
+        .map((pkg) => {
+          const name = imageName(pkg.name);
+          const newest = pkg.versions[0];
+          return {
+            id: pkg.image,
+            name: pkg.name,
+            source: pkg.repository,
+            current: newest && [...newest.tags, newest.digest],
+            installed: images.some((image) => image.repository === pkg.image && runnableTags(image.tags).length > 0),
+            installationKnown: !!connection && !loadingInstalled && !installedError,
+            versions: pkg.versions.flatMap((version) =>
+              version.tags.map((tag) => ({
+                url: `online:${pkg.image}:${tag}`,
+                name,
+                app: appSlug(name),
+                version: tag,
+                image: `${pkg.image}:${tag}`,
+              }))
+            ),
+          };
+        })
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [releases, images, connection, loadingInstalled, installedError]
+    [packages, images, connection, loadingInstalled, installedError]
   );
 
   const installed = useMemo<CatalogApp[]>(() => {
@@ -381,11 +360,11 @@ export default function AppsPage() {
     return [...grouped]
       .map(([repository, tags]) => {
         const name = imageName(repository);
-        const match = online.find((app) => appSlug(app.name) === appSlug(name));
+        const match = online.find((app) => app.id === repository);
         return {
           id: repository,
           name: match?.name ?? name,
-          source: match?.source ?? "Local",
+          source: match ? match.source : "Local",
           versions: runnableTags(tags).map((tag) => ({
             name,
             app: appSlug(name),
@@ -402,8 +381,8 @@ export default function AppsPage() {
       .trim()
       .toLowerCase()
       .split(/\s+/)
-      .every((word) => `${app.name} ${app.source}`.toLowerCase().includes(word));
-  const filteredOnline = online.filter((app) => matches(app) && enabledSources.includes(app.source));
+      .every((word) => `${app.name} ${app.source ?? ""}`.toLowerCase().includes(word));
+  const filteredOnline = online.filter(matches);
   const filteredInstalled = installed.filter(matches);
 
   function refresh() {
@@ -423,52 +402,29 @@ export default function AppsPage() {
           Refresh
         </Button>
       </div>
-      <div className="flex items-center gap-2">
-        <InputGroup className="max-w-sm">
-          <InputGroup.Addon>
-            <MagnifyingGlassIcon aria-hidden="true" />
-          </InputGroup.Addon>
-          <InputGroup.Input
-            type="search"
-            aria-label="Search apps"
-            placeholder="Search apps…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </InputGroup>
-        <DropdownMenu>
-          <DropdownMenu.Trigger>
-            <Button icon={FunnelIcon}>Sources</Button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Content>
-            <DropdownMenu.Group>
-              <DropdownMenu.Label>Online repositories</DropdownMenu.Label>
-              {Object.values(sources).map((source) => (
-                <DropdownMenu.CheckboxItem
-                  key={source}
-                  checked={enabledSources.includes(source)}
-                  onCheckedChange={(checked) =>
-                    setEnabledSources((prev) => (checked ? [...prev, source] : prev.filter((s) => s !== source)))
-                  }
-                >
-                  {source}
-                </DropdownMenu.CheckboxItem>
-              ))}
-            </DropdownMenu.Group>
-          </DropdownMenu.Content>
-        </DropdownMenu>
-      </div>
+      <InputGroup className="max-w-sm">
+        <InputGroup.Addon>
+          <MagnifyingGlassIcon aria-hidden="true" />
+        </InputGroup.Addon>
+        <InputGroup.Input
+          type="search"
+          aria-label="Search apps"
+          placeholder="Search apps…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </InputGroup>
       {actionError && <Banner role="alert" variant="error" icon={errorIcon} description={actionError} />}
       {notice && <Banner role="status" description={notice} />}
       <div className="grid items-start gap-6 xl:grid-cols-2">
-        <CatalogCard title="Online apps" description="Releases from Core, Apps, Drivers, Control, and Sensing.">
+        <CatalogCard title="Online apps" description="Container images published by KoalbyMQP on GitHub.">
           <DirectImageForm />
           {onlineError && <Banner role="alert" variant="error" icon={errorIcon} description={onlineError} />}
           <CatalogList
             apps={filteredOnline}
             loading={loadingOnline}
-            emptyTitle={query || enabledSources.length < 5 ? "No matching apps" : "No online apps"}
-            emptyDescription="Try another search, adjust the sources, or refresh the catalog."
+            emptyTitle={query ? "No matching apps" : "No online apps"}
+            emptyDescription="Try another search or refresh the catalog."
           />
         </CatalogCard>
         <CatalogCard
