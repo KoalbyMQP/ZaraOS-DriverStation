@@ -1,0 +1,10 @@
+**/node_modules
+**/.next
+**/.env
+**/.env.*
+**/.turbo
+**/test-results
+.git
+.direnv
+.worktrees
+**/.DS_Store
