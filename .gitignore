@@ -28,4 +28,4 @@ RobotAPI.md
 .worktrees/*
 !.worktrees/.gitkeep
 
-.direnv
+.direnv/

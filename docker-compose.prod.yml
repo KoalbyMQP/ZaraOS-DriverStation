@@ -6,6 +6,7 @@ services:
     environment:
       - AZURE_CLIENT_SECRET=${AZURE_CLIENT_SECRET}
       - AZURE_TENANT_ID=${NEXT_PUBLIC_AZURE_TENANT_ID}
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
     restart: unless-stopped
 
   watchtower:
